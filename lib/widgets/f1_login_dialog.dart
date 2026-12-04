@@ -31,6 +31,7 @@ class F1LoginDialog extends StatefulWidget {
     this.launchExternalUrl,
     this.completionFallbackDelay = const Duration(seconds: 60),
     this.forceExternalBrowser = false,
+    this.embeddedWebViewSupported,
   });
 
   final DeviceSignInStarter? beginSignIn;
@@ -38,6 +39,7 @@ class F1LoginDialog extends StatefulWidget {
   final ExternalUrlLauncher? launchExternalUrl;
   final Duration completionFallbackDelay;
   final bool forceExternalBrowser;
+  final bool? embeddedWebViewSupported;
 
   @override
   State<F1LoginDialog> createState() => _F1LoginDialogState();
@@ -65,11 +67,23 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
   Timer? _fallbackPollingTimer;
   Completer<void>? _activeWaitCompleter;
 
+  bool get _canUseEmbeddedWebView {
+    if (widget.forceExternalBrowser) return false;
+    // flutter_inappwebview_windows 0.6.0 can trigger native WebView2/MSVCP140
+    // crashes on Windows release builds during WebView creation, and Linux has
+    // no embedded WebView backend. Use the system browser OAuth device flow
+    // there instead.
+    final platformSupported =
+        widget.embeddedWebViewSupported ??
+        (!Platform.isWindows && !Platform.isLinux);
+    return platformSupported && !_windowsWebViewUnavailable;
+  }
+
   @override
   void initState() {
     super.initState();
-    _useExternalBrowser = widget.forceExternalBrowser;
-    _startSignIn();
+    _useExternalBrowser = !_canUseEmbeddedWebView;
+    _startSignIn(preferExternalBrowser: !_canUseEmbeddedWebView);
   }
 
   @override
@@ -117,9 +131,8 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
   }
 
   Future<bool> _prepareWebViewSupport() async {
-    if (widget.forceExternalBrowser) return false;
+    if (!_canUseEmbeddedWebView) return false;
     if (!Platform.isWindows) return true;
-    if (_windowsWebViewUnavailable) return false;
     if (_windowsWebViewEnvironment != null) {
       _webViewEnvironment = _windowsWebViewEnvironment;
       return true;
@@ -151,6 +164,7 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
   Future<void> _startSignIn({bool preferExternalBrowser = false}) async {
     _cancelActiveAttempt();
     final epoch = _attemptEpoch;
+    final forceExternal = preferExternalBrowser || !_canUseEmbeddedWebView;
 
     setState(() {
       _isPreparing = true;
@@ -160,7 +174,7 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
       _authorization = null;
       _remainingSeconds = 0;
       _currentHost = 'id.formula1.com';
-      if (preferExternalBrowser) {
+      if (forceExternal) {
         _useExternalBrowser = true;
       }
     });
@@ -169,7 +183,7 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
       final begin =
           widget.beginSignIn ?? (() => Formula1Service.beginDeviceSignIn());
       final authFuture = begin();
-      final webViewFuture = preferExternalBrowser || widget.forceExternalBrowser
+      final webViewFuture = forceExternal
           ? Future<bool>.value(false)
           : _prepareWebViewSupport();
 
@@ -178,8 +192,7 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
 
       if (!mounted || epoch != _attemptEpoch) return;
 
-      final useExternal =
-          preferExternalBrowser || widget.forceExternalBrowser || !canUseWebView;
+      final useExternal = forceExternal || !canUseWebView;
 
       setState(() {
         _authorization = auth;
@@ -450,9 +463,7 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
             enabled: !_isPreparing,
             onPressed: () => _startSignIn(
               preferExternalBrowser:
-                  _useExternalBrowser && !widget.forceExternalBrowser
-                  ? false
-                  : _useExternalBrowser,
+                  !_canUseEmbeddedWebView || _useExternalBrowser,
             ),
             leading: const Icon(LucideIcons.refreshCw, size: 14),
             child: const Text('New Code'),
@@ -594,10 +605,10 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
     DeviceAuthorization auth,
   ) {
     return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -697,7 +708,7 @@ class _F1LoginDialogState extends State<F1LoginDialog> {
                   ),
                 ],
               ),
-              if (!widget.forceExternalBrowser && !_windowsWebViewUnavailable) ...[
+              if (_canUseEmbeddedWebView) ...[
                 const SizedBox(height: 14),
                 Center(
                   child: ShadButton.ghost(

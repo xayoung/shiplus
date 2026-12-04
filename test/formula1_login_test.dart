@@ -870,5 +870,88 @@ void main() {
 
       expect(dialogResult?['SubscriberId'], 77);
     });
+
+    testWidgets(
+      'defaults to external browser and hides in-app WebView when embedded WebView is unsupported',
+      (tester) async {
+        var attempt = 0;
+        final secondCompletion = Completer<Map<String, dynamic>>();
+        Map<String, dynamic>? dialogResult;
+
+        await tester.pumpWidget(
+          ShadApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () async {
+                    dialogResult = await showDialog<Map<String, dynamic>>(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (_) => F1LoginDialog(
+                        embeddedWebViewSupported: false,
+                        beginSignIn: () async {
+                          attempt++;
+                          return DeviceAuthorization(
+                            deviceCode: 'win-dev-$attempt',
+                            userCode: 'WIN-000$attempt',
+                            verificationUri: Uri.parse('https://f1.com/pair'),
+                            verificationUriComplete: Uri.parse(
+                              'https://f1.com/pair?user_code=WIN-000$attempt',
+                            ),
+                            expiresAt: DateTime.now().toUtc().add(
+                              const Duration(minutes: 10),
+                            ),
+                            intervalSeconds: 5,
+                            attemptId: attempt,
+                          );
+                        },
+                        completeSignIn: (
+                          a, {
+                          required bool browserApproved,
+                          Future<void> Function(Duration)? wait,
+                          bool Function()? isCancelled,
+                        }) {
+                          if (a.attemptId == 1) {
+                            return Completer<Map<String, dynamic>>().future;
+                          }
+                          return secondCompletion.future;
+                        },
+                      ),
+                    );
+                  },
+                  child: const Text('Open Login'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open Login'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('WIN-0001'), findsOneWidget);
+        expect(find.text('Open F1 Sign-In Page'), findsOneWidget);
+        expect(find.text('Use in-app browser instead'), findsNothing);
+
+        // Requesting a new code must stay in external browser mode.
+        await tester.tap(find.text('New Code'));
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('WIN-0002'), findsOneWidget);
+        expect(find.text('Open F1 Sign-In Page'), findsOneWidget);
+        expect(find.text('Use in-app browser instead'), findsNothing);
+
+        secondCompletion.complete({
+          'SubscriberId': 88,
+          'Status': 'active',
+          'data': {'subscriptionToken': 'oauth-win-token'},
+        });
+        await tester.pumpAndSettle();
+
+        expect(dialogResult?['SubscriberId'], 88);
+      },
+    );
   });
 }
